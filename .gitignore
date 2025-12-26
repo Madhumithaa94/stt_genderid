@@ -1,0 +1,6 @@
+venv/
+__pycache__/
+*.pyc
+logs/
+temp_uploads/
+transcription_results/

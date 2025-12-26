@@ -11,6 +11,7 @@ import uuid
 import base64
 import numpy as np
 import noisereduce as nr  # ✅ REQUIRED for Denoising
+from gender_identifier import GenderIdentifier
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Union
 
@@ -66,6 +67,7 @@ try:
         compute_type=ComputeType.FLOAT32,
         logfile=str(LOG_DIR / "pipeline.log"),
     )
+    gender_engine = GenderIdentifier(device="cpu")
     logger.info("STT Pipeline initialized successfully")
 except Exception as e:
     logger.error(f"Failed to initialize STT Pipeline: {str(e)}")
@@ -184,6 +186,17 @@ async def transcribe(
             word_level,
             vad_filter,
         )
+        if result.get("voice_fingerprint_sample_b64"):
+            try:
+                audio_np, sr = pipeline.engine.audio_processor.load_audio(str(temp_path))
+                fingerprint = pipeline.engine.audio_processor.extract_voice_fingerprint(audio_np, sr)
+
+                result["speaker_profile"] = gender_engine.infer(fingerprint, sr)
+            except Exception as e:
+                logger.warning(f"Gender inference failed: {e}")
+
+            result["speaker_profile"] = gender_engine.infer(audio_fp, 16000)
+
         
         logger.info(f"Transcription successful for {file.filename}")
         # ✅ Result now includes fingerprint thanks to fixed process_audio()
@@ -370,6 +383,11 @@ class MicrophoneStreamBuffer:
             if self.voice_fingerprint is not None:
                 result.voice_fingerprint_sample = self.voice_fingerprint
                 self.logger.info(f"Attached stream fingerprint to result")
+                result.gender_meta = gender_engine.infer(
+                    self.voice_fingerprint,
+                    self.sample_rate
+                )
+
 
             self.logger.info(f"Stream transcription complete: {len(full_audio)} samples processed")
             
@@ -461,6 +479,8 @@ async def websocket_transcribe_microphone(websocket: WebSocket):
                 "chunks_processed": stream_buffer.chunk_count,
                 "total_duration_seconds": round(stream_buffer.total_samples / stream_buffer.sample_rate, 2),
                 "fingerprint_extracted": stream_buffer.fingerprint_extracted,
+                "speaker_profile": getattr(final_result, "gender_meta", None),
+
             }
 
             # 2. Add the Fingerprint (Base64) to the response
